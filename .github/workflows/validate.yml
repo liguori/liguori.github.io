@@ -1,0 +1,63 @@
+name: Validate site
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check JavaScript
+        run: node --check js/script.js
+      - name: Check links, assets and metadata
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const html = fs.readFileSync('index.html', 'utf8');
+          const cssPath = 'css/style.css';
+          const css = fs.readFileSync(cssPath, 'utf8');
+          const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+          if (new Set(ids).size !== ids.length) throw Error('Duplicate HTML ids');
+          for (const match of html.matchAll(/\b(?:href|src)="([^"]+)"/g)) {
+            const value = match[1];
+            if (value.startsWith('#')) {
+              if (value.length > 1 && !ids.includes(value.slice(1))) throw Error(`Missing anchor: ${value}`);
+            } else if (!/^(?:https?:|mailto:|\?)/.test(value)) {
+              if (!fs.existsSync(decodeURIComponent(value))) throw Error(`Missing asset: ${value}`);
+            }
+          }
+          for (const match of css.matchAll(/url\(["']?([^"')]+)["']?\)/g)) {
+            if (!/^https?:/.test(match[1]) && !fs.existsSync(path.resolve(path.dirname(cssPath), match[1]))) throw Error(`Missing CSS asset: ${match[1]}`);
+          }
+          const jsonLd = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+          if (!jsonLd) throw Error('Missing structured data');
+          JSON.parse(jsonLd[1]);
+          for (const language of ['en', 'it']) {
+            if (!html.includes(`data-language="${language}"`)) throw Error(`Missing language: ${language}`);
+          }
+          for (const match of html.matchAll(/<(?:section|div)\b([^>]*\bdata-language="(en|it)"[^>]*)>/g)) {
+            if (!new RegExp(`\\slang="${match[2]}"`).test(match[1]) || /\shidden(?:\s|=|$)/.test(match[1])) {
+              throw Error(`Invalid language section: ${match[2]}`);
+            }
+          }
+          const languageLinks = [...html.matchAll(/<a\b([^>]*\bdata-set-language="(en|it)"[^>]*)>/g)];
+          for (const language of ['en', 'it']) {
+            if (!languageLinks.some(match => match[2] === language)) throw Error(`Missing language link: ${language}`);
+          }
+          for (const match of languageLinks) {
+            const attrs = match[1];
+            const language = match[2];
+            const href = /\bhref="([^"]+)"/.exec(attrs)?.[1];
+            const url = href && new URL(href, 'https://liguori.github.io/');
+            if (!new RegExp(`\\slang="${language}"`).test(attrs) ||
+                !url || url.searchParams.get('lang') !== language || !ids.includes(url.hash.slice(1))) {
+              throw Error(`Invalid language link: ${language}`);
+            }
+          }
+          for (const file of ['robots.txt', 'sitemap.xml']) {
+            if (!fs.existsSync(file)) throw Error(`Missing ${file}`);
+          }
+          console.log('Site checks passed');
+          NODE
